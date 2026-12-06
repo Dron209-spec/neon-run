@@ -1,0 +1,196 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<meta name="theme-color" content="#090d1c">
+<title>NEON RUN</title>
+<style>
+*{box-sizing:border-box}html,body{margin:0;width:100%;height:100%;overflow:hidden;background:#090d1c;color:#f5f7ff;font-family:'Courier New',monospace}
+body{display:grid;place-items:center;background:#100f1b}
+#game{position:relative;width:min(100vw,420px);height:min(100dvh,800px);aspect-ratio:21/40;min-height:0;overflow:hidden;border:4px solid #f4d35e;border-radius:4px;background:#17152b;box-shadow:0 0 0 4px #5b3f8c,0 18px 60px #000}
+canvas{width:100%;height:100%;display:block;touch-action:manipulation;image-rendering:pixelated}
+.hud{position:absolute;inset:18px 20px auto;display:flex;justify-content:space-between;align-items:flex-start;pointer-events:none}
+.brand{font-size:12px;letter-spacing:4px;color:#f4d35e;font-weight:900}.score{font-size:14px;font-weight:800;text-align:right}.score span{display:block;color:#f4d35e;font-size:10px;letter-spacing:2px;margin-bottom:3px}
+.overlay{position:absolute;inset:0;display:grid;place-items:center;background:#100f1beF;padding:24px;text-align:center}
+.panel{max-width:360px}.buttons{display:flex;flex-direction:column;gap:8px;align-items:center}.buttons button{width:min(270px,100%)}button.secondary{background:#8b9cff;box-shadow:5px 5px 0 #5b3f8c;color:#101326}.eyebrow{font-size:10px;letter-spacing:4px;color:#8b9cff;font-weight:900}.panel h1{font-size:clamp(38px,9vw,64px);line-height:.95;margin:14px 0 12px;letter-spacing:-3px}.panel p{color:#aab4d6;line-height:1.55;font-size:14px}
+button{border:0;border-radius:13px;padding:15px 28px;background:#f4d35e;color:#17152b;font-size:14px;font-weight:900;letter-spacing:1px;box-shadow:5px 5px 0 #e76f51;border-radius:2px;cursor:pointer;margin-top:12px}
+.hint{font-size:11px!important;color:#7885b2!important;margin-top:16px}
+.hidden{display:none}
+@media(max-width:600px){#game{width:min(100vw,420px);height:100dvh;max-height:800px;min-height:0;border:3px solid #f4d35e;border-radius:0}.hud{inset:16px}.panel h1{font-size:52px}}
+#game:after{content:'';position:absolute;inset:0;pointer-events:none;background:repeating-linear-gradient(to bottom,transparent 0px,transparent 3px,#0005 4px);opacity:.28}
+</style>
+</head>
+<body>
+<div id="game">
+<canvas id="c" width="420" height="800" aria-label="Игра NEON RUN"></canvas>
+<div class="hud"><div class="brand">N / R</div><div class="score"><span id="modeLabel">СВОБОДНЫЙ ЗАЕЗД</span><b id="score">0000</b><div style="color:#f4d35e;font-size:10px;margin-top:5px">РЕКОРД <b id="best">0000</b></div></div></div>
+<div class="overlay" id="start"><div class="panel"><div class="eyebrow">★ 8-BIT OFFLINE ARCADE ★</div><h1>NEON<br>RUN<span style="color:#6c7dff">.</span></h1><p>Выбери режим и отправляйся в ретро-заезд.</p><div class="buttons"><button id="levels">ИГРА С УРОВНЯМИ</button><button class="secondary" id="free">СВОБОДНЫЙ ЗАЕЗД</button></div><p class="hint">КАСАЙСЯ ЭКРАНА ИЛИ НАЖМИ ПРОБЕЛ, ЧТОБЫ ПРЫГНУТЬ</p></div></div>
+<div class="overlay hidden" id="over"><div class="panel"><div class="eyebrow" id="resultEyebrow">★ GAME OVER ★</div><h1 id="resultTitle">ПОПРОБУЙ<br><span style="color:#ff658a">ЕЩЁ.</span></h1><p id="resultText">ЗАЕЗД: <b id="final">0</b><br>ЛИЧНЫЙ РЕКОРД: <b id="record">0</b></p><div class="buttons"><button id="again">ИГРАТЬ СНОВА</button><button class="secondary" id="menu">В МЕНЮ</button></div></div></div>
+</div>
+<script>
+(()=>{
+const canvas=document.getElementById('c'),ctx=canvas.getContext('2d');
+ctx.imageSmoothingEnabled=false;
+const scoreEl=document.getElementById('score'),bestEl=document.getElementById('best');
+const start=document.getElementById('start'),over=document.getElementById('over');
+let best=Number(localStorage.getItem('neonrun-best')||0),running=false,dead=false;
+let mode='free',score=0,speed=4.8,frame=0,level=1,obstacles=[],particles=[],stars=[],roadOffset=0;
+const LEVEL_COUNT=5,LEVEL_LENGTH=350;
+let carColor=0;
+const palettes=[
+ {sky:'#17152b',sun:'#f4a261',horizon:'#b85c68',road:'#25233d',line:'#f4d35e',accent:'#2a9d8f',hazard:'#e76f51'},
+ {sky:'#101e32',sun:'#72ddf7',horizon:'#397b91',road:'#142c3c',line:'#f7d794',accent:'#f4a261',hazard:'#ef476f'},
+ {sky:'#241633',sun:'#ff9fbd',horizon:'#a34f79',road:'#30203d',line:'#f6bd60',accent:'#90be6d',hazard:'#ff6b6b'},
+ {sky:'#14251f',sun:'#d9ed92',horizon:'#52796f',road:'#1b302a',line:'#f2cc8f',accent:'#e07a5f',hazard:'#f4a261'},
+ {sky:'#171c3a',sun:'#b8a1ff',horizon:'#6554a4',road:'#22264a',line:'#f7e7a9',accent:'#ff70a6',hazard:'#62d6ff'}
+];
+const carColors=['#2a9d8f','#f4a261','#ff5d8f','#70a1ff','#d6e84b','#c084fc'];
+let palette=palettes[0];
+const ground=660,car={x:188,y:ground-52,w:48,h:52,vy:0,grounded:true,trail:[]};
+for(let i=0;i<55;i++)stars.push({x:Math.random()*420,y:Math.random()*620,r:Math.random()*1.7+.3,a:Math.random()*.6+.15});
+bestEl.textContent=String(best).padStart(4,'0');
+function newLevel(){
+ level=Math.floor(score/350)+1;
+ const index=(level-1)%palettes.length;
+ palette=palettes[index];
+ // Every level gets a fresh randomized obstacle sequence and scenery layout.
+ obstacles=[];
+ nextSpawn=frame+45+Math.floor(Math.random()*35);
+}
+let nextSpawn=70;
+function reset(selectedMode=mode){
+ mode=selectedMode;score=0;speed=4.8;frame=0;level=1;obstacles=[];particles=[];car.trail=[];
+ car.y=ground-car.h;car.vy=0;car.grounded=true;carColor=Math.floor(Math.random()*carColors.length);
+ roadOffset=0;newLevel();dead=false;running=true;
+ start.classList.add('hidden');over.classList.add('hidden');
+ document.getElementById('modeLabel').textContent=mode==='levels'?'УРОВНИ':'СВОБОДНЫЙ ЗАЕЗД';
+}
+function jump(){
+ if(!running){if(dead)reset();else return}
+ if(car.grounded){car.vy=-15;car.grounded=false;for(let i=0;i<8;i++)particles.push({x:car.x+24,y:ground,vx:(Math.random()-.5)*4,vy:-Math.random()*5-1,life:24})}
+}
+function end(completed=false){
+ running=false;dead=true;best=Math.max(best,Math.floor(score));localStorage.setItem('neonrun-best',best);
+ bestEl.textContent=String(best).padStart(4,'0');document.getElementById('final').textContent=Math.floor(score);
+ document.getElementById('record').textContent=best;
+ document.getElementById('resultEyebrow').textContent=completed?'★ ВСЕ УРОВНИ ПРОЙДЕНЫ ★':'★ АВАРИЯ ★';
+ document.getElementById('resultTitle').innerHTML=completed?'ПОБЕДА!<br><span style="color:#f4d35e">ЧЕМПИОН.</span>':'ПОПРОБУЙ<br><span style="color:#ff658a">ЕЩЁ.</span>';
+ document.getElementById('resultText').innerHTML=(completed?'ТЫ ПРОШЁЛ ВСЕ 5 УРОВНЕЙ!<br>':'РЕЖИМ: '+(mode==='levels'?'УРОВНИ':'СВОБОДНЫЙ ЗАЕЗД')+'<br>')+'ЗАЕЗД: <b>'+Math.floor(score)+'</b><br>ЛИЧНЫЙ РЕКОРД: <b>'+best+'</b>';
+ over.classList.remove('hidden');
+}
+function rect(x,y,w,h,color){ctx.fillStyle=color;ctx.fillRect(Math.round(x),Math.round(y),Math.round(w),Math.round(h))}
+function drawCar(){
+ const color=carColors[carColor],x=Math.round(car.x),y=Math.round(car.y);
+ // Shadow and tire marks
+ ctx.globalAlpha=.28;rect(x+2,y+49,46,7,'#000');ctx.globalAlpha=1;
+ // Wheels
+ rect(x+1,y+12,7,15,'#090b13');rect(x+40,y+12,7,15,'#090b13');
+ rect(x+1,y+34,7,14,'#090b13');rect(x+40,y+34,7,14,'#090b13');
+ rect(x+2,y+15,4,8,'#697386');rect(x+42,y+15,4,8,'#697386');
+ // Main body with layered highlights
+ rect(x+7,y+8,34,40,'#111827');rect(x+9,y+6,30,40,color);
+ rect(x+13,y+1,22,20,color);rect(x+16,y+4,16,12,'#bde0e8');
+ rect(x+10,y+22,28,15,color);rect(x+12,y+23,24,3,'#ffffff55');
+ rect(x+10,y+39,28,5,'#111827');rect(x+12,y+43,24,3,'#e9edf4');
+ // Lights and racing stripe
+ rect(x+9,y+11,4,7,'#fff2b0');rect(x+35,y+11,4,7,'#fff2b0');
+ rect(x+13,y+29,22,3,'#ffffff66');
+ rect(x+9,y+47,7,4,'#ff496c');rect(x+32,y+47,7,4,'#ff496c');
+}
+function draw(){
+ ctx.clearRect(0,0,420,800);
+ // Deep dusk sky with a subtle gradient.
+ const sky=ctx.createLinearGradient(0,0,0,660);
+ sky.addColorStop(0,palette.sky);sky.addColorStop(.7,palette.horizon);sky.addColorStop(1,'#171827');
+ ctx.fillStyle=sky;ctx.fillRect(0,0,420,800);
+ // Pixel stars and distant skyline.
+ stars.forEach(s=>{ctx.globalAlpha=s.a;rect(s.x,s.y,s.r*2,s.r*2,'#fff0c2')});ctx.globalAlpha=1;
+ for(let i=0;i<13;i++){
+   const bx=i*36-5, bh=70+((i*47)%95), by=ground-bh-4;
+   rect(bx,by,29,bh,'#171a32');rect(bx+4,by+8,3,5,palette.line);
+   rect(bx+14,by+8,3,5,palette.line);rect(bx+4,by+24,3,5,palette.line);
+   rect(bx+14,by+24,3,5,palette.line);
+ }
+ // Giant retro sun with horizontal scan bands.
+ ctx.fillStyle=palette.sun;ctx.beginPath();ctx.arc(210,315,78,Math.PI,0);ctx.fill();
+ for(let y=320;y<395;y+=11)rect(128,y,164,4,palette.horizon);
+ // Sidewalks and road shoulders.
+ rect(0,ground,420,140,'#27243b');
+ rect(0,ground,52,140,'#343047');rect(368,ground,52,140,'#343047');
+ rect(52,ground,316,140,palette.road);
+ rect(48,ground,4,140,palette.line);rect(368,ground,4,140,palette.line);
+ // Road texture, reflective dashed lane markers and edge reflectors.
+ for(let y=-20+(roadOffset%70);y<800;y+=70){
+   rect(156,y,4,30,'#f8e9b5');rect(260,y,4,30,'#f8e9b5');
+   rect(16,y+15,7,15,palette.sun);rect(397,y+15,7,15,palette.sun);
+ }
+ for(let i=0;i<12;i++){
+   const yy=((i*73+roadOffset*1.35)%790);
+   rect(75,yy,2,2,'#ffffff22');rect(335,yy+22,2,2,'#ffffff22');
+ }
+ // Roadside palms / retro lamps moving in parallax.
+ for(let i=0;i<5;i++){
+   const yy=((i*175+roadOffset*.62)%850)-35;
+   rect(27,yy+18,5,28,'#6b4c42');rect(12,yy+9,17,5,palette.accent);
+   rect(18,yy,5,18,palette.accent);rect(34,yy+5,12,5,palette.accent);
+   rect(388,yy+12,5,38,'#6b4c42');rect(375,yy+4,18,5,palette.accent);
+   rect(384,yy-5,5,18,palette.accent);rect(391,yy+1,14,5,palette.accent);
+ }
+ // Obstacles have highlights and shadows for depth.
+ obstacles.forEach(o=>{
+   ctx.globalAlpha=.35;rect(o.x+3,o.y+o.h,o.w,5,'#000');ctx.globalAlpha=1;
+   if(o.type===0){
+     rect(o.x,o.y,o.w,o.h,palette.hazard);rect(o.x+3,o.y+4,o.w-6,5,'#fff0c2');
+     rect(o.x+4,o.y+o.h-5,o.w-8,3,'#7b263e');
+   }else{
+     rect(o.x,o.y,o.w,o.h,palette.hazard);
+     for(let k=0;k<o.w;k+=12)rect(o.x+k,o.y+4,6,o.h-8,'#fff0c2');
+     rect(o.x-4,o.y+o.h-3,o.w+8,4,'#171827');
+   }
+ });
+ // Car shadow and sprite.
+ drawCar();
+ // In-game level and free-run label.
+ ctx.fillStyle='#fff0c2';ctx.font='bold 12px Courier New';ctx.fillText('STAGE '+String(level).padStart(2,'0'),18,118);
+ ctx.font='bold 9px Courier New';ctx.fillStyle=palette.line;ctx.fillText(mode==='levels'?'LEVEL CHALLENGE':'ENDLESS DRIVE',18,134);
+}
+function update(){
+ if(running){
+  frame++;score+=.16;speed=Math.min(10.5,4.8+score/210);roadOffset+=speed;
+  const newLevelNum=Math.floor(score/LEVEL_LENGTH)+1;
+  if(mode==='levels' && score>=LEVEL_COUNT*LEVEL_LENGTH){score=LEVEL_COUNT*LEVEL_LENGTH;scoreEl.textContent=String(Math.floor(score)).padStart(4,'0');end(true);}
+  else if(newLevelNum!==level){newLevel();}
+  scoreEl.textContent=String(Math.floor(score)).padStart(4,'0');
+  if(Math.floor(score)>best){best=Math.floor(score);localStorage.setItem('neonrun-best',best);bestEl.textContent=String(best).padStart(4,'0');}
+  car.vy+=.68;car.y+=car.vy;
+  if(car.y>=ground-car.h){car.y=ground-car.h;car.vy=0;car.grounded=true}
+  car.trail.unshift({x:car.x,y:car.y});if(car.trail.length>7)car.trail.pop();
+  if(frame>=nextSpawn){
+    const type=Math.random()<.55?0:1;
+    const w=type===0?28+Math.random()*18:58+Math.random()*28;
+    const h=type===0?35+Math.random()*38:22+Math.random()*15;
+    // Keep obstacles inside the road, with variable gaps and patterns.
+    obstacles.push({x:65+Math.random()*285,y:ground-h,w,h,type});
+    nextSpawn=frame+Math.max(38,Math.floor(85-speed*3))+Math.floor(Math.random()*55);
+  }
+  obstacles.forEach(o=>o.y+=speed);
+  obstacles=obstacles.filter(o=>o.y<ground+80);
+  for(const o of obstacles){
+    const cx=car.x+8,cy=car.y+7,cw=car.w-16,ch=car.h-10;
+    if(cx<o.x+o.w&&cx+cw>o.x&&cy<o.y+o.h&&cy+ch>o.y){end();break}
+  }
+  particles.forEach(p=>{p.x+=p.vx;p.y+=p.vy;p.vy+=.2;p.life--});particles=particles.filter(p=>p.life>0);
+  stars.forEach(s=>{s.y+=.15;if(s.y>620){s.y=0;s.x=Math.random()*420}});
+ }
+ draw();requestAnimationFrame(update);
+}
+document.getElementById('levels').onclick=()=>reset('levels');document.getElementById('free').onclick=()=>reset('free');
+document.getElementById('again').onclick=()=>reset(mode);document.getElementById('menu').onclick=()=>{running=false;dead=false;over.classList.add('hidden');start.classList.remove('hidden')};
+canvas.addEventListener('pointerdown',e=>{e.preventDefault();jump()});
+window.addEventListener('keydown',e=>{if(['Space','ArrowUp','KeyW'].includes(e.code)){e.preventDefault();if(!running&&dead)reset();else jump()}});
+update();
+})();
+</script>
+</body>
+</html>
